@@ -632,8 +632,15 @@
                         const exifData = await ExifReader.load(arrayBuffer, { expanded: true });
                         if (exifData.exif) {
                             Object.keys(exifData.exif).forEach(key => {
-                                if (exifData.exif[key] && exifData.exif[key].description) {
-                                    allMetadata[key] = exifData.exif[key].description;
+                                if (exifData.exif[key]) {
+                                    // 【新增判断】：专门针对 UserComment 字段获取原始 value 并自定义解析
+                                    if (key === 'UserComment' && exifData.exif[key].value) {
+                                        allMetadata[key] = this.parseExifUserComment(exifData.exif[key].value);
+                                    } 
+                                    // 其他字段保留原本的 description 读取方式
+                                    else if (exifData.exif[key].description) {
+                                        allMetadata[key] = exifData.exif[key].description;
+                                    }
                                 }
                             });
                         }
@@ -911,7 +918,42 @@
                     const text = text_decoder.decode(data.slice(textStartIndex));
 
                     return { keyword: name, text };
-                }
+                },
+                // 新增：解析 UserComment 原始字节的自定义方法
+                parseExifUserComment: function (commentValue) {
+                    if (!commentValue) return "";
+                    
+                    // ExifReader 通常会将 value 作为一个数字数组 (Array) 返回
+                    if (Array.isArray(commentValue) || commentValue instanceof Uint8Array) {
+                        const bytes = new Uint8Array(commentValue);
+                        if (bytes.length < 8) {
+                            return new TextDecoder('utf-8').decode(bytes).replace(/\0+$/, '');
+                        }
+                        
+                        // 获取前 8 字节的头部信息
+                        const header = String.fromCharCode.apply(null, bytes.slice(0, 8));
+                        const contentBytes = bytes.slice(8);
+                        
+                        if (header.startsWith('UNICODE\x00')) {
+                            // 很多 AI 绘图工具（如 NovelAI 或 WebUI）写入时违背标准用了 UTF-8
+                            // 因此优先尝试 UTF-8 (设置 fatal: true，如果解析失败进入 catch 尝试 UTF-16)
+                            try {
+                                return new TextDecoder('utf-8', { fatal: true }).decode(contentBytes).replace(/\0+$/, '');
+                            } catch (e) {
+                                // 失败则使用标准 EXIF 规定的 UTF-16LE 解码
+                                return new TextDecoder('utf-16le').decode(contentBytes).replace(/\0+$/, '');
+                            }
+                        } else if (header.startsWith('ASCII\x00\x00\x00')) {
+                            return new TextDecoder('ascii').decode(contentBytes).replace(/\0+$/, '');
+                        } else {
+                            // 无匹配头部，按 UTF-8 硬解
+                            return new TextDecoder('utf-8').decode(bytes).replace(/\0+$/, '');
+                        }
+                    }
+                    
+                    // 如果 ExifReader 已经提前转成了字符串，则直接返回
+                    return typeof commentValue === 'string' ? commentValue : String(commentValue);
+                },
             }
         })
     </script>
